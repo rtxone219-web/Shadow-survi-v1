@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Shadow Survi : By rein</title>
+    <style>
+        body { margin: 0; background: #000; color: #ff4400; font-family: 'Courier New', monospace; overflow: hidden; touch-action: none; }
+        canvas { display: block; }
+        #ui { position: absolute; top: 20px; left: 20px; pointer-events: none; z-index: 5; }
+        .stat { font-size: 13px; margin-bottom: 5px; text-transform: uppercase; letter-spacing: 1px; }
+        #msg-box { position: absolute; width: 100%; text-align: center; top: 40%; font-size: 18px; display: none; padding: 0 30px; box-sizing: border-box; background: rgba(0,0,0,0.9); z-index: 10; border-top: 1px solid #ff4400; border-bottom: 1px solid #ff4400; line-height: 1.5; }
+        
+        #analog-base { position: absolute; bottom: 40px; left: 50%; transform: translateX(-50%); width: 100px; height: 100px; background: rgba(255,68,0,0.05); border-radius: 50%; border: 1px solid #444; z-index: 15; }
+        #analog-stick { position: absolute; top: 25px; left: 25px; width: 50px; height: 50px; background: #ff4400; border-radius: 50%; box-shadow: 0 0 15px #ff4400; }
+
+        #overlay { position: absolute; inset: 0; background: rgba(0,0,0,0.95); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 20px; border: 1px solid #ff4400; z-index: 20; display: none; }
+        button { background: transparent; color: #ff4400; border: 1px solid #ff4400; padding: 12px 25px; cursor: pointer; margin-top: 20px; font-family: inherit; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <div style="font-size: 18px; margin-bottom: 10px; font-weight: bold;">SHADOW SURVI : BY REIN</div>
+    <div class="stat">LEVEL: <span id="lvl-num">1</span>/7</div>
+    <div class="stat">NYAWA: <span id="hp">100</span>%</div>
+    <div class="stat">JARAK FINISH: <span id="dist">150</span>m</div>
+</div>
+
+<div id="msg-box"></div>
+
+<canvas id="game"></canvas>
+
+<div id="analog-base"><div id="analog-stick"></div></div>
+
+<div id="overlay">
+    <h1 id="over-title">GUGUR</h1>
+    <p id="over-msg"></p>
+    <button onclick="location.reload()">MAIN LAGI</button>
+</div>
+
+<script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const msgBox = document.getElementById('msg-box');
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    function playSound(freq, type, duration, vol) {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    }
+
+    function playHitSound() { playSound(600, 'triangle', 0.5, 0.3); }
+
+    function playLevelUpSound(lvl) {
+        const freqs = [0, 261, 329, 392, 523, 659, 783, 1046];
+        const types = ['', 'sine', 'sine', 'triangle', 'triangle', 'square', 'sine', 'triangle'];
+        if(lvl <= 7) { playSound(freqs[lvl], types[lvl], 0.8, 0.2); }
+    }
+
+    function playWinSound() {
+        const notes = [523, 659, 783, 1046];
+        notes.forEach((f, i) => {
+            setTimeout(() => playSound(f, 'sine', 0.6, 0.2), i * 150);
+        });
+    }
+
+    let p = { x: canvas.width/2, y: canvas.height/2, r: 16, hp: 100 };
+    let enemies = [];
+    let joystick = { dx: 0, dy: 0, active: false };
+    let level = 1;
+    let distance = 150; 
+    let isPaused = false;
+
+    const levelMessages = [
+        "Level 1: Pemanasan dulu! Gerakin si :3 jangan sampai kena hantu.",
+        "Level 2: Oke, mulai rame nih! Bonus nyawa +10% buat kamu.",
+        "Level 3: Jangan panik! Makin lincah hantunya. Bonus +10% HP masuk!",
+        "Level 4: Wah, jago juga! Udah setengah jalan. Tambahan +15% HP biar kuat.",
+        "Level 5: Fokus! Hantunya mulai ganas. Ini +15% HP buat cadangan.",
+        "Level 6: Dikit lagi nyampe! Jangan menyerah sekarang. Bonus +15% HP!",
+        "Level 7: LEVEL TERAKHIR! Kasih lihat siapa bosnya. Bonus +10% HP!"
+    ];
+
+    const base = document.getElementById('analog-base');
+    const stick = document.getElementById('analog-stick');
+
+    function getBCenter() {
+        const r = base.getBoundingClientRect();
+        return { x: r.left + r.width/2, y: r.top + r.height/2 };
+    }
+
+    window.addEventListener('touchstart', (e) => { 
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const bC = getBCenter();
+        if(Math.hypot(e.touches[0].clientX - bC.x, e.touches[0].clientY - bC.y) < 80) joystick.active = true; 
+    });
+    window.addEventListener('touchmove', (e) => {
+        if(!joystick.active) return;
+        const bC = getBCenter();
+        let dx = e.touches[0].clientX - bC.x;
+        let dy = e.touches[0].clientY - bC.y;
+        let dist = Math.hypot(dx, dy);
+        let max = 35;
+        if(dist > max) { dx *= max/dist; dy *= max/dist; }
+        stick.style.transform = `translate(${dx}px, ${dy}px)`;
+        joystick.dx = dx/max; joystick.dy = dy/max;
+    });
+    window.addEventListener('touchend', () => { 
+        joystick.active = false; stick.style.transform = `translate(0,0)`; joystick.dx = 0; joystick.dy = 0; 
+    });
+
+    function nextLevel() {
+        level++;
+        if(level > 7) { win(); return; }
+        
+        // Logika tambah HP: 15% untuk level 4, 5, 6. Lainnya 10%.
+        let healAmount = (level >= 4 && level <= 6) ? 15 : 10;
+        p.hp = Math.min(100, p.hp + healAmount);
+        
+        isPaused = true;
+        playLevelUpSound(level);
+        msgBox.innerHTML = levelMessages[level-1];
+        msgBox.style.display = 'block';
+        enemies = [];
+        setTimeout(() => {
+            msgBox.style.display = 'none';
+            isPaused = false;
+            distance = 150 + (level * 10);
+            document.getElementById('lvl-num').innerText = level;
+        }, 3500);
+    }
+
+    function win() {
+        isPaused = true;
+        playWinSound();
+        const overlay = document.getElementById('overlay');
+        overlay.style.display = 'flex';
+        overlay.style.borderColor = '#00ff00';
+        document.getElementById('over-title').innerText = "MENANG TELAK!";
+        document.getElementById('over-title').style.color = '#00ff00';
+        document.getElementById('over-msg').innerText = "Mantap! Kamu berhasil namatin Shadow Survi. Skill kamu nggak ada obat!";
+    }
+
+    function gameOver() {
+        isPaused = true;
+        document.getElementById('overlay').style.display = 'flex';
+        document.getElementById('over-title').innerText = "YAAAH GUGUR";
+        document.getElementById('over-msg').innerText = "Kurang beruntung! Hantunya terlalu lincah buatmu. Coba lagi?";
+    }
+
+    function spawn() {
+        if(isPaused) return;
+        enemies.push({ 
+            x: Math.random() < 0.5 ? -40 : canvas.width + 40, 
+            y: Math.random() * canvas.height, 
+            s: 1.2 + (level * 0.35), 
+            r: 12 + Math.random()*8 
+        });
+    }
+    setInterval(spawn, Math.max(400, 1000 - (level * 80)));
+
+    function draw() {
+        if(!isPaused) {
+            ctx.fillStyle = 'rgba(0,0,0,0.25)';
+            ctx.fillRect(0,0,canvas.width, canvas.height);
+
+            p.x += joystick.dx * 4.5;
+            p.y += joystick.dy * 4.5;
+            distance -= 0.08;
+
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.fillStyle = '#ff4400';
+            ctx.shadowBlur = 15; ctx.shadowColor = '#ff4400';
+            ctx.beginPath(); ctx.arc(0, 0, p.r, 0, Math.PI*2); ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = 'white';
+            ctx.beginPath();
+            ctx.arc(-p.r*0.4, -p.r*0.2, p.r*0.22, 0, Math.PI*2);
+            ctx.arc(p.r*0.4, -p.r*0.2, p.r*0.22, 0, Math.PI*2);
+            ctx.fill();
+            ctx.fillStyle = 'black';
+            ctx.beginPath();
+            ctx.arc(-p.r*0.35, -p.r*0.15, p.r*0.1, 0, Math.PI*2);
+            ctx.arc(p.r*0.35, -p.r*0.15, p.r*0.1, 0, Math.PI*2);
+            ctx.fill();
+            ctx.strokeStyle = 'black'; ctx.lineWidth = 1.5; ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.arc(p.r*0.15, p.r*0.1, p.r*0.18, 0.1, Math.PI-0.1);
+            ctx.moveTo(-p.r*0.33 + p.r*0.18*2, p.r*0.1);
+            ctx.arc(-p.r*0.15, p.r*0.1, p.r*0.18, 0.1, Math.PI-0.1);
+            ctx.stroke();
+            ctx.restore();
+
+            enemies.forEach((e, i) => {
+                let angle = Math.atan2(p.y - e.y, p.x - e.x);
+                e.x += Math.cos(angle) * e.s;
+                e.y += Math.sin(angle) * e.s;
+                ctx.save();
+                ctx.translate(e.x, e.y);
+                ctx.fillStyle = 'rgba(255,255,255,0.2)';
+                ctx.beginPath();
+                ctx.arc(0, 0, e.r, Math.PI, 0, false);
+                ctx.lineTo(e.r, e.r);
+                for(let j=0; j<3; j++) {
+                    ctx.quadraticCurveTo(e.r - (e.r*0.66*j) - e.r*0.33, e.r + (j%2?4:-4), e.r - (e.r*0.66*(j+1)), e.r);
+                }
+                ctx.lineTo(-e.r, 0); ctx.fill();
+                ctx.restore();
+
+                if(Math.hypot(p.x - e.x, p.y - e.y) < p.r + e.r) {
+                    p.hp -= 5;
+                    playHitSound();
+                    enemies.splice(i, 1);
+                }
+            });
+
+            document.getElementById('hp').innerText = Math.max(0, Math.floor(p.hp));
+            document.getElementById('dist').innerText = Math.max(0, Math.floor(distance));
+
+            if(distance <= 0) nextLevel();
+            if(p.hp <= 0) gameOver();
+        }
+        requestAnimationFrame(draw);
+    }
+    draw();
+</script>
+<p style="position: absolute; bottom: 5px; right: 10px; color: #111; font-size: 8px;">Shadow Survi : By rein</p>
+</body>
+</html>
